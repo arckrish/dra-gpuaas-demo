@@ -32,3 +32,10 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: redhat-ods-operator
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openshift-jobset-operator
+  labels:
+    openshift.io/cluster-monitoring: "true"

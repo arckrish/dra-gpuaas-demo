@@ -6,8 +6,13 @@
 #
 # Profile: PROFILE=<name> selects app/config/profiles/<name> (default: reference).
 # Idempotent: every phase can be re-run. Requires: oc (logged in as cluster-admin), jq.
-# Channel overrides: CERT_MANAGER_CHANNEL, NFD_CHANNEL, GPU_CHANNEL (default v26.7),
-#                    KUEUE_CHANNEL, RHOAI_CHANNEL. Unset = package default channel.
+# Channel overrides (used only for NEW subscriptions; existing ones are reused as-is):
+#   GPU_CHANNEL (default v26.7), KUEUE_CHANNEL (stable-v1.5), RHOAI_CHANNEL (stable-3.5),
+#   JOBSET_CHANNEL, CERT_MANAGER_CHANNEL, NFD_CHANNEL (unset = package default channel).
+#
+# New cluster prerequisites (not done by this script): OCP 4.22 cluster-admin access,
+# GPU worker nodes (e.g. a g6e.* MachineSet on AWS), and access to the redhat-operators
+# and certified-operators catalogs (mirror them first if disconnected).
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -17,6 +22,8 @@ GEN="generated/$PROFILE"
 echo "GPUaaS demo platform — catalog profile: $PROFILE"
 
 GPU_CHANNEL="${GPU_CHANNEL:-v26.7}"
+KUEUE_CHANNEL="${KUEUE_CHANNEL:-stable-v1.5}"
+RHOAI_CHANNEL="${RHOAI_CHANNEL:-stable-3.5}"
 TIMEOUT="${TIMEOUT:-900}"
 
 c_blue=$'\e[34m'; c_green=$'\e[32m'; c_yellow=$'\e[33m'; c_red=$'\e[31m'; c_off=$'\e[0m'
@@ -110,21 +117,28 @@ phase_operators() {
   ensure_operatorgroup openshift-nfd openshift-nfd own
   ensure_operatorgroup nvidia-gpu-operator nvidia-gpu-operator-group own
   ensure_operatorgroup openshift-kueue-operator openshift-kueue-operator all
+  ensure_operatorgroup openshift-jobset-operator openshift-jobset-operator own
   subscribe openshift-cert-manager-operator cert-manager-operator redhat-operators "${CERT_MANAGER_CHANNEL:-}"
   subscribe nfd openshift-nfd redhat-operators "${NFD_CHANNEL:-}"
   subscribe gpu-operator-certified nvidia-gpu-operator certified-operators "$GPU_CHANNEL"
-  subscribe kueue-operator openshift-kueue-operator redhat-operators "${KUEUE_CHANNEL:-}"
+  subscribe kueue-operator openshift-kueue-operator redhat-operators "$KUEUE_CHANNEL"
+  subscribe job-set openshift-jobset-operator redhat-operators "${JOBSET_CHANNEL:-}"
   if oc get csv -n redhat-ods-operator 2>/dev/null | grep -q '^rhods-operator'; then
     ok "OpenShift AI operator already installed"
   else
     ensure_operatorgroup redhat-ods-operator rhods-operator all
-    subscribe rhods-operator redhat-ods-operator redhat-operators "${RHOAI_CHANNEL:-}"
+    subscribe rhods-operator redhat-ods-operator redhat-operators "$RHOAI_CHANNEL"
   fi
   wait_csv cert-manager-operator cert-manager-operator
   wait_csv openshift-nfd nfd
   wait_csv nvidia-gpu-operator gpu-operator-certified
   wait_csv openshift-kueue-operator kueue-operator
+  wait_csv openshift-jobset-operator jobset-operator
   wait_csv redhat-ods-operator rhods-operator
+  step "JobSet operand (required by Kueue's TrainJob integration)"
+  wait_for "JobSetOperator CRD" oc get crd jobsetoperators.operator.openshift.io
+  oc get jobsetoperator cluster >/dev/null 2>&1 || oc apply -f 00-operators/jobset-operator.yaml
+  wait_for "JobSet CRD" oc get crd jobsets.jobset.x-k8s.io
 }
 
 phase_gpu() {
@@ -166,8 +180,14 @@ phase_kueue() {
     die "Red Hat build of Kueue $ver is installed; DRA deviceClassMappings needs 1.4+ (docs: 1.5.x).
       Run ./platform/upgrade-kueue.sh, then re-run this phase."
   fi
-  oc get kueues.kueue.openshift.io cluster >/dev/null 2>&1 || \
-    die "Kueue CR 'cluster' not found — OpenShift AI (DSC kueue: Unmanaged) normally creates it"
+  if oc get kueues.kueue.openshift.io cluster >/dev/null 2>&1; then
+    ok "Kueue CR 'cluster' present — keeping its framework list"
+  else
+    oc get crd jobsets.jobset.x-k8s.io >/dev/null 2>&1 || \
+      die "JobSet CRD missing — run the 'operators' phase first (Kueue's TrainJob integration needs it)"
+    step "Creating Kueue CR 'cluster' (fresh cluster)"
+    oc apply -f 03-kueue/kueue-cluster.yaml
+  fi
   # Merge-patch ONLY spec.config.resources so RHOAI's framework list (RayJob, PyTorchJob, TrainJob, ...) is kept.
   oc patch kueues.kueue.openshift.io cluster --type merge --patch-file $GEN/03-kueue/kueue-dra-patch.yaml
   wait_for "Kueue controller available (oc logs -n openshift-kueue-operator deploy/kueue-controller-manager if stuck)" \

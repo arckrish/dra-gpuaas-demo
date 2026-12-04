@@ -52,6 +52,24 @@ PROFILE=l40s-4x ./platform/install.sh all        # operators → GPU Operator (D
 PROFILE=l40s-4x ./deploy/deploy.sh               # in-cluster build + Route protected by OpenShift OAuth
 ```
 
+**A brand-new cluster.** `install.sh all` installs every operator the demo needs from OperatorHub:
+
+| Operator | Channel (new subscriptions) | Why |
+|---|---|---|
+| cert-manager Operator for Red Hat OpenShift | package default | Required by the Red Hat build of Kueue (webhook certificates) |
+| Node Feature Discovery | package default | Labels GPU nodes |
+| NVIDIA GPU Operator | `v26.7` | DRA mode (GPUCluster + NVIDIADriver) |
+| Red Hat build of Kueue | `stable-v1.5` | Quotas, cohorts, preemption, DRA deviceClassMappings |
+| Red Hat build of JobSet | package default | Needed by Kueue's TrainJob integration (otherwise the Kueue controller crash-loops) |
+| Red Hat OpenShift AI | `stable-3.5` | Dashboard, workbenches, hardware profiles |
+
+It then creates the operands: NFD instance, GPUCluster/NVIDIADriver, JobSetOperator, the Kueue CR
+`cluster` (only if missing), DataScienceCluster (only if missing), DeviceClasses, queues and tenants.
+Override channels with `KUEUE_CHANNEL`, `RHOAI_CHANNEL`, `GPU_CHANNEL`, `JOBSET_CHANNEL`, etc.
+
+What it does **not** do: provision GPU worker nodes (e.g. add a `g6e.*` MachineSet on AWS first) or
+mirror catalogs for disconnected clusters.
+
 **A cluster that already has GPU Operator / Kueue / RHOAI installed.** `install.sh` reuses existing
 OperatorGroups and Subscriptions and never adds a second one. If Kueue is older than 1.4, it stops and
 points you to a confirm-gated upgrade (the documented uninstall/reinstall, keeping CRs and queues):
@@ -101,8 +119,10 @@ app/                         GPUaaS Control Center
   tests/                     Scenario tests (simulator) + live-adapter tests (fake API objects)
   Containerfile
 platform/                    Cluster layer, applied in order by install.sh
-  00-operators/              cert-manager, NFD, NVIDIA GPU Operator (v26.7), Red Hat build of Kueue, RHOAI
+  00-operators/              Namespaces + JobSetOperator CR (Subscriptions are created by install.sh:
+                             cert-manager, NFD, GPU Operator v26.7, Kueue 1.5, JobSet, RHOAI 3.5)
   01-gpu-operator-dra/       GPUCluster + NVIDIADriver (DRA mode), NFD instance, MIG notes
+  03-kueue/                  Kueue CR 'cluster' for fresh clusters (never replaces an existing one)
   generated/<profile>/       Rendered from the profile catalog:
     02-dra/                  GPUaaS DeviceClasses
     03-kueue/                Kueue deviceClassMappings patch, ClusterQueues, PriorityClasses
