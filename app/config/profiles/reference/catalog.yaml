@@ -1,0 +1,200 @@
+# GPUaaS catalog — the single source of truth for the demo.
+#
+#   * The Control Center app reads it (mounted as a ConfigMap in-cluster).
+#   * The simulator builds its fake cluster from the `simulation:` block.
+#   * platform/generate.py renders DeviceClasses, ResourceClaimTemplates,
+#     Kueue config, ClusterQueues, LocalQueues, namespaces and PriorityClasses
+#     from it, so the app and the cluster never drift apart.
+#
+# Adapt `deviceClasses[].cel`, `queues[].quota` and `simulation.nodes` to the
+# GPUs you actually have, then re-run `python3 platform/generate.py`.
+
+cluster:
+  name: gpuaas-demo
+  ocpVersion: "4.22.22"
+  rhoaiVersion: "3.5"
+  cohort: gpuaas-dra-cohort
+
+settings:
+  # Image used for portal-submitted GPU jobs. Must contain nvidia-smi (the CUDA
+  # base image does; libraries are injected via CDI by the NVIDIA DRA driver).
+  workloadImage: nvcr.io/nvidia/cuda:12.9.1-base-ubi9
+  defaultDurationSeconds: 120
+
+priorities:
+  - name: gpuaas-production
+    value: 1000
+    description: Revenue-impacting inference and SLA-bound jobs
+  - name: gpuaas-standard
+    value: 500
+    description: Scheduled training and batch fine-tuning
+  - name: gpuaas-dev
+    value: 100
+    description: Experiments and notebooks — first to yield
+
+# Admin-defined DeviceClasses. Each one is a *capability* description written
+# in CEL against the attributes the NVIDIA DRA driver (gpu.nvidia.com)
+# publishes in ResourceSlices. `match` is the equivalent rule used by the
+# simulator.
+deviceClasses:
+  - name: gpuaas-h100
+    tier: Premium
+    description: Full NVIDIA H100 (80 GB HBM3) — large-model training & fine-tuning
+    cel: >-
+      device.driver == 'gpu.nvidia.com' &&
+      device.attributes['gpu.nvidia.com'].type == 'gpu' &&
+      device.attributes['gpu.nvidia.com'].productName.lowerAscii().contains('h100')
+    match: {kind: gpu, productNameContains: [H100]}
+  - name: gpuaas-l40s
+    tier: Standard
+    description: Full NVIDIA L40S (48 GB) — production inference
+    cel: >-
+      device.driver == 'gpu.nvidia.com' &&
+      device.attributes['gpu.nvidia.com'].type == 'gpu' &&
+      device.attributes['gpu.nvidia.com'].productName.lowerAscii().contains('l40s')
+    match: {kind: gpu, productNameContains: [L40S]}
+  - name: gpuaas-mig-1g10gb
+    tier: Economy
+    description: H100 MIG slice 1g.10gb — notebooks, dev, small models
+    cel: >-
+      device.driver == 'gpu.nvidia.com' &&
+      device.attributes['gpu.nvidia.com'].type == 'mig' &&
+      device.attributes['gpu.nvidia.com'].profile == '1g.10gb'
+    match: {kind: mig, profile: 1g.10gb}
+  - name: gpuaas-large-memory
+    tier: Flex
+    description: Any full GPU with >= 40 GiB memory and compute capability >= 8.9
+    cel: >-
+      device.driver == 'gpu.nvidia.com' &&
+      device.attributes['gpu.nvidia.com'].type == 'gpu' &&
+      device.capacity['gpu.nvidia.com'].memory.compareTo(quantity('40Gi')) >= 0 &&
+      device.attributes['gpu.nvidia.com'].cudaComputeCapability.isGreaterThan(semver('8.8.0'))
+    match: {kind: gpu, minMemoryGi: 40, minComputeCapability: "8.9"}
+
+# What users see in the self-service portal. Each offering becomes a
+# ResourceClaimTemplate in every entitled tenant namespace.
+offerings:
+  - id: h100
+    short: h100
+    displayName: Premium · H100 80GB
+    tier: Premium
+    deviceClass: gpuaas-h100
+    claimTemplate: gpuaas-h100
+    quotaResource: nvidia.com/gpu-h100
+    useCase: Training, fine-tuning, 70B+ models
+  - id: l40s
+    short: l40s
+    displayName: Standard · L40S 48GB
+    tier: Standard
+    deviceClass: gpuaas-l40s
+    claimTemplate: gpuaas-l40s
+    quotaResource: nvidia.com/gpu-l40s
+    useCase: Production inference, 7B–34B models
+  - id: mig
+    short: mig
+    displayName: Economy · MIG 1g.10gb
+    tier: Economy
+    deviceClass: gpuaas-mig-1g10gb
+    claimTemplate: gpuaas-mig-1g10gb
+    quotaResource: nvidia.com/mig-1g.10gb
+    useCase: Notebooks, experiments, small models
+  - id: flex
+    short: flex
+    displayName: Flex · prefer L40S, fall back to any ≥40GiB GPU
+    tier: Flex
+    # DRA prioritized list: sub-requests are tried in order.
+    firstAvailable: [gpuaas-l40s, gpuaas-large-memory]
+    deviceClass: gpuaas-l40s
+    claimTemplate: gpuaas-flex
+    quotaResource: null   # sandbox tenant is not Kueue-managed
+    useCase: Portable workloads that care about capability, not model
+
+tenants:
+  - id: inference
+    displayName: Inference Team
+    owner: alice
+    namespace: inference-team-project
+    clusterQueue: inference-cq
+    localQueue: gpu-queue
+    offerings: [l40s, mig]
+  - id: datascience
+    displayName: Data Science Team
+    owner: bob
+    namespace: ds-team-project
+    clusterQueue: ds-cq
+    localQueue: gpu-queue
+    offerings: [h100, l40s, mig]
+  - id: research
+    displayName: Research Team
+    owner: charlie
+    namespace: research-team-project
+    clusterQueue: research-cq
+    localQueue: gpu-queue
+    offerings: [mig, l40s]
+  - id: training
+    displayName: Training Team
+    owner: diana
+    namespace: training-team-project
+    clusterQueue: training-cq
+    localQueue: gpu-queue
+    offerings: [h100, mig]
+  - id: sandbox
+    displayName: DRA Sandbox (no Kueue)
+    owner: platform
+    namespace: dra-sandbox
+    clusterQueue: null
+    localQueue: null
+    offerings: [flex]
+
+# Kueue ClusterQueues — guaranteed (nominal) quota per tenant, counted per DRA
+# device through Kueue deviceClassMappings. Sum of nominal == physical devices.
+queues:
+  - name: inference-cq
+    tenant: inference
+    cohort: gpuaas-dra-cohort
+    preemption: {withinClusterQueue: LowerPriority, reclaimWithinCohort: Any}
+    quota:
+      nvidia.com/gpu-l40s: {nominal: 2, borrowingLimit: 0}
+      nvidia.com/mig-1g.10gb: {nominal: 2}
+  - name: ds-cq
+    tenant: datascience
+    cohort: gpuaas-dra-cohort
+    # Hosts workbenches (notebooks), which cannot be suspended and resumed, so
+    # RHOAI guidance is a non-preemptive queue: nothing in ds-cq preempts its
+    # own work. Borrowed GPUs can still be reclaimed from other teams.
+    preemption: {withinClusterQueue: Never, reclaimWithinCohort: Any}
+    quota:
+      nvidia.com/gpu-h100: {nominal: 2}
+      nvidia.com/gpu-l40s: {nominal: 1}
+      nvidia.com/mig-1g.10gb: {nominal: 4}
+  - name: research-cq
+    tenant: research
+    cohort: gpuaas-dra-cohort
+    preemption: {withinClusterQueue: LowerPriority, reclaimWithinCohort: Any}
+    quota:
+      nvidia.com/gpu-l40s: {nominal: 1}
+      nvidia.com/mig-1g.10gb: {nominal: 4, borrowingLimit: 6}
+  - name: training-cq
+    tenant: training
+    cohort: gpuaas-dra-cohort
+    preemption: {withinClusterQueue: LowerPriority, reclaimWithinCohort: Any}
+    quota:
+      nvidia.com/gpu-h100: {nominal: 2, borrowingLimit: 2}
+      nvidia.com/mig-1g.10gb: {nominal: 4}
+
+simulation:
+  speed: 1.0
+  nodes:
+    - name: gpu-h100-a
+      instanceType: p5.48xlarge (4× H100 full)
+      gpus:
+        - {productName: NVIDIA H100 80GB HBM3, architecture: Hopper, cudaComputeCapability: "9.0.0", memory: 80Gi, count: 4}
+    - name: gpu-h100-b
+      instanceType: 2× H100, MIG all-1g.10gb
+      gpus:
+        - {productName: NVIDIA H100 80GB HBM3, architecture: Hopper, cudaComputeCapability: "9.0.0", memory: 80Gi, count: 2,
+           mig: {profile: 1g.10gb, memory: 10Gi, count: 7}}
+    - name: gpu-l40s-a
+      instanceType: g6e.12xlarge (4× L40S)
+      gpus:
+        - {productName: NVIDIA L40S, architecture: Ada Lovelace, cudaComputeCapability: "8.9.0", memory: 48Gi, count: 4}

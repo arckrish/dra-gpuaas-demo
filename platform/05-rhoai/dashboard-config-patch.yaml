@@ -1,0 +1,16 @@
+# Merge patch for OdhDashboardConfig/odh-dashboard-config (ns redhat-ods-applications):
+#   gpuaas: true        -> "GPUaaS Infrastructure" page (Observe & monitor > Infrastructure):
+#                          cluster accelerator capacity, per-ClusterQueue consumption & borrowing
+#   disableKueue: false -> Kueue states (Queued/Inadmissible/Preempted/...) in the dashboard,
+#                          new dashboard projects get the Kueue label + a LocalQueue (Developer Preview)
+#   disableDistributedWorkloads: false -> Observe & monitor > Workload metrics
+# Apply: oc patch odhdashboardconfig odh-dashboard-config -n redhat-ods-applications \
+#          --type merge --patch-file platform/05-rhoai/dashboard-config-patch.yaml
+spec:
+  dashboardConfig:
+    gpuaas: true
+    disableKueue: false
+    disableDistributedWorkloads: false
+  hardwareProfileOrder:
+    - gpuaas-workbench-queued
+    - gpuaas-workbench-large-queued

@@ -1,0 +1,191 @@
+# GPUaaS Control Center deployment. Applied by deploy/deploy.sh, which also
+# creates the catalog ConfigMap, the image build and the OAuth cookie secret.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gpuaas-control-center
+  labels:
+    gpuaas.demo/managed: "true"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gpuaas-control-center
+  namespace: gpuaas-control-center
+  annotations:
+    serviceaccounts.openshift.io/oauth-redirectreference.primary: >-
+      {"kind":"OAuthRedirectReference","apiVersion":"v1","reference":{"kind":"Route","name":"gpuaas-control-center"}}
+---
+# Cluster-wide READ access: DRA inventory, Kueue queues, cluster version.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gpuaas-control-center-reader
+rules:
+  - apiGroups: [resource.k8s.io]
+    resources: [resourceslices, deviceclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [kueue.x-k8s.io]
+    resources: [clusterqueues, resourceflavors, cohorts]
+    verbs: [get, list, watch]
+  - apiGroups: [config.openshift.io]
+    resources: [clusterversions, infrastructures]
+    verbs: [get, list]
+  - apiGroups: [datasciencecluster.opendatahub.io]
+    resources: [datascienceclusters]
+    verbs: [get, list]
+  # oauth-proxy delegated auth
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+  - apiGroups: [authorization.k8s.io]
+    resources: [subjectaccessreviews]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: gpuaas-control-center-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: gpuaas-control-center-reader
+subjects:
+  - kind: ServiceAccount
+    name: gpuaas-control-center
+    namespace: gpuaas-control-center
+---
+# Per-tenant-namespace WRITE access; bound only in tenant namespaces
+# (platform/generated/<profile>/rbac-tenants.yaml).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gpuaas-control-center-tenant
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, delete, deletecollection]
+  - apiGroups: [apps]
+    resources: [statefulsets]   # notebook / workbench workloads (storyline 10)
+    verbs: [get, list, watch, create, delete, deletecollection]
+  - apiGroups: [""]
+    resources: [pods, events]
+    verbs: [get, list, watch]
+  - apiGroups: [resource.k8s.io]
+    resources: [resourceclaims]
+    verbs: [get, list, watch]
+  - apiGroups: [resource.k8s.io]
+    resources: [resourceclaimtemplates]
+    verbs: [get, list, watch, create]
+  - apiGroups: [kueue.x-k8s.io]
+    resources: [workloads, localqueues]
+    verbs: [get, list, watch]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gpuaas-control-center
+  namespace: gpuaas-control-center
+  annotations:
+    service.beta.openshift.io/serving-cert-secret-name: gpuaas-control-center-tls
+spec:
+  selector:
+    app: gpuaas-control-center
+  ports:
+    - name: https
+      port: 8443
+      targetPort: 8443
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: gpuaas-control-center
+  namespace: gpuaas-control-center
+spec:
+  to:
+    kind: Service
+    name: gpuaas-control-center
+  port:
+    targetPort: https
+  tls:
+    termination: reencrypt
+    insecureEdgeTerminationPolicy: Redirect
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpuaas-control-center
+  namespace: gpuaas-control-center
+  labels:
+    app: gpuaas-control-center
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gpuaas-control-center
+  template:
+    metadata:
+      labels:
+        app: gpuaas-control-center
+    spec:
+      serviceAccountName: gpuaas-control-center
+      containers:
+        - name: app
+          image: IMAGE_PLACEHOLDER
+          env:
+            - name: MODE
+              value: live
+            - name: CATALOG_PATH
+              value: /config/catalog.yaml
+            - name: SCENARIOS_PATH
+              value: /config/scenarios.yaml
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            initialDelaySeconds: 10
+          resources:
+            requests: {cpu: 100m, memory: 192Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            runAsNonRoot: true
+            seccompProfile: {type: RuntimeDefault}
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+        # Only users who can `get services` in this namespace may use the portal.
+        - name: oauth-proxy
+          image: OAUTH_PROXY_PLACEHOLDER
+          args:
+            - --https-address=:8443
+            - --provider=openshift
+            - --openshift-service-account=gpuaas-control-center
+            - --upstream=http://localhost:8080
+            - --tls-cert=/etc/tls/private/tls.crt
+            - --tls-key=/etc/tls/private/tls.key
+            - --cookie-secret-file=/etc/proxy/secrets/session_secret
+            - --skip-auth-regex=^/healthz$
+            - '--openshift-sar={"namespace":"gpuaas-control-center","resource":"services","resourceName":"gpuaas-control-center","verb":"get"}'
+          ports:
+            - containerPort: 8443
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            runAsNonRoot: true
+            seccompProfile: {type: RuntimeDefault}
+          volumeMounts:
+            - {name: tls, mountPath: /etc/tls/private, readOnly: true}
+            - {name: cookie, mountPath: /etc/proxy/secrets, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: gpuaas-catalog}
+        - name: tls
+          secret: {secretName: gpuaas-control-center-tls}
+        - name: cookie
+          secret: {secretName: gpuaas-control-center-cookie}

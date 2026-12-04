@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GPUaaS Control Center · DRA on OpenShift</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="logo"><div class="hat">⬢</div>
+    <div>GPUaaS Control Center<small>Dynamic Resource Allocation · Red Hat build of Kueue · OpenShift AI</small></div>
+  </div>
+  <div class="badges" id="badges"></div>
+  <div class="spacer"></div>
+  <button class="ghost" id="btn-rail" title="Toggle presenter panel">Presenter ▸</button>
+  <button id="btn-reset" title="Delete all demo workloads">Reset demo</button>
+</header>
+<nav id="nav">
+  <button data-view="overview" class="active">Overview</button>
+  <button data-view="portal">Self-Service Portal</button>
+  <button data-view="queues">Quotas &amp; Queues</button>
+  <button data-view="dra">DRA Explorer</button>
+</nav>
+
+<div class="app" id="app">
+  <main>
+    <!-- OVERVIEW -->
+    <section class="view active" id="view-overview">
+      <h2>GPU estate</h2>
+      <p class="sub">Every full GPU and MIG slice is published by the NVIDIA DRA driver as a device in a ResourceSlice. Colour shows which tenant's ResourceClaim currently holds it.</p>
+      <div class="kpis" id="kpis"></div>
+      <div class="legend" id="legend"></div>
+      <div class="nodes" id="nodes"></div>
+    </section>
+
+    <!-- PORTAL -->
+    <section class="view" id="view-portal">
+      <h2>Self-service GPU portal</h2>
+      <p class="sub">Pick a team, pick a capability tier, submit. No tickets, no YAML, no node names — the request becomes a DRA ResourceClaimTemplate reference governed by the team's Kueue queue.</p>
+      <div class="personas" id="personas"></div>
+      <div class="offerings" id="offerings"></div>
+      <div class="card">
+        <div class="form">
+          <label>Workload type<select id="f-kind"><option value="job">Batch job (runs, then frees the GPU)</option><option value="notebook">Notebook / workbench (holds the GPU until stopped)</option></select></label>
+          <label id="l-pods">Workers (gang size)<input type="number" id="f-pods" min="1" max="16" value="1"></label>
+          <label>Priority<select id="f-priority"></select></label>
+          <label id="l-duration">Duration (seconds)<input type="number" id="f-duration" min="10" value="120"></label>
+          <label>Job name (optional)<input id="f-name" placeholder="auto"></label>
+          <div class="row"><button id="btn-preview">View YAML</button><button class="primary" id="btn-submit">Request GPU</button></div>
+        </div>
+        <div class="msg" id="f-msg"></div>
+      </div>
+      <h3 style="margin-top:22px">Workloads for <span id="persona-name"></span></h3>
+      <div class="card scroll"><table class="data" id="my-workloads"></table></div>
+    </section>
+
+    <!-- QUEUES -->
+    <section class="view" id="view-queues">
+      <h2>Quotas, cohort &amp; queues</h2>
+      <p class="sub">Each team's ClusterQueue has a guaranteed <b>nominal quota</b> (white marker) per GPU tier, counted per DRA device via Kueue <code>deviceClassMappings</code>. Hatched = capacity borrowed from idle teams in the cohort.</p>
+      <div class="cohort" id="cohort"></div>
+      <h3>All workloads</h3>
+      <div class="card scroll"><table class="data" id="all-workloads"></table></div>
+    </section>
+
+    <!-- DRA -->
+    <section class="view" id="view-dra">
+      <h2>DRA explorer</h2>
+      <p class="sub">The objects behind the portal: capability-based <b>DeviceClasses</b>, live <b>ResourceClaims</b> (created at schedule time, deleted when the pod ends) and the device inventory from <b>ResourceSlices</b>.</p>
+      <div class="grid" style="grid-template-columns: minmax(0,1fr) minmax(0,1.4fr)">
+        <div class="card"><h3>DeviceClasses</h3><div id="dclasses"></div></div>
+        <div class="card"><h3>ResourceClaims <span class="muted" id="claim-count"></span></h3>
+          <div class="scroll"><table class="data" id="claims"></table></div></div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h3 class="row" style="justify-content:space-between">ResourceSlice devices
+          <select id="slice-filter"><option value="">all nodes</option></select></h3>
+        <div class="scroll"><table class="data" id="devices"></table></div>
+      </div>
+    </section>
+  </main>
+
+  <aside id="rail">
+    <div class="rail-tabs">
+      <button data-rail="demo" class="active">Guided demo</button>
+      <button data-rail="events">Live events</button>
+    </div>
+    <div class="rail-body" id="rail-demo"></div>
+    <div class="rail-body" id="rail-events" style="display:none"><div class="events" id="events"></div></div>
+  </aside>
+</div>
+
+<div id="tip"></div>
+<div class="modal-bg" id="modal"><div class="card modal">
+  <div class="row" style="justify-content:space-between"><h3 id="modal-title" style="margin:0">YAML</h3>
+    <div class="row"><button id="modal-copy">Copy</button><button id="modal-close">Close</button></div></div>
+  <pre id="modal-body"></pre>
+</div></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

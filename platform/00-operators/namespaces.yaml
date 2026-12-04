@@ -1,0 +1,34 @@
+# Operator namespaces. OperatorGroups and Subscriptions are created by
+# platform/install.sh ONLY if the namespace does not already have one —
+# OLM refuses to install anything in a namespace with two OperatorGroups
+# (CSV phase Failed, reason TooManyOperatorGroups).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cert-manager-operator
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openshift-nfd
+  labels:
+    openshift.io/cluster-monitoring: "true"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nvidia-gpu-operator
+  labels:
+    openshift.io/cluster-monitoring: "true"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openshift-kueue-operator
+  labels:
+    openshift.io/cluster-monitoring: "true"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: redhat-ods-operator

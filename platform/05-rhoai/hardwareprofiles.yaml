@@ -1,0 +1,68 @@
+# Global hardware profiles that bind dashboard workloads to each team's Kueue
+# LocalQueue ("gpu-queue" exists in every tenant project).
+#
+# The RHOAI 3.5 docs describe hardware profiles through the dashboard UI only
+# (Settings > Environment setup > Hardware profiles). This YAML is the
+# equivalent CR; confirm field names on your cluster with
+#   oc explain hardwareprofile.spec --api-version=infrastructure.opendatahub.io/v1
+#
+# Note on DRA: hardware profile identifiers are extended resources (e.g.
+# nvidia.com/gpu). With the NVIDIA DRA driver, workbench GPUs therefore require
+# the DRA extended-resource bridge (Technology Preview, see
+# platform/99-optional-techpreview/). Without it, these profiles still enforce
+# queueing/quotas for CPU and memory and route workloads through Kueue.
+apiVersion: infrastructure.opendatahub.io/v1
+kind: HardwareProfile
+metadata:
+  name: gpuaas-workbench-queued
+  namespace: redhat-ods-applications
+  annotations:
+    opendatahub.io/display-name: "GPUaaS · Workbench (queued)"
+    opendatahub.io/description: "Small workbench admitted through your team's Kueue LocalQueue"
+    opendatahub.io/disabled: "false"
+spec:
+  identifiers:
+    - displayName: CPU
+      identifier: cpu
+      resourceType: CPU
+      minCount: "1"
+      maxCount: "4"
+      defaultCount: "2"
+    - displayName: Memory
+      identifier: memory
+      resourceType: Memory
+      minCount: 2Gi
+      maxCount: 16Gi
+      defaultCount: 8Gi
+  scheduling:
+    type: Queue
+    kueue:
+      localQueueName: gpu-queue
+---
+apiVersion: infrastructure.opendatahub.io/v1
+kind: HardwareProfile
+metadata:
+  name: gpuaas-workbench-large-queued
+  namespace: redhat-ods-applications
+  annotations:
+    opendatahub.io/display-name: "GPUaaS · Large workbench (queued)"
+    opendatahub.io/description: "Larger workbench admitted through your team's Kueue LocalQueue"
+    opendatahub.io/disabled: "false"
+spec:
+  identifiers:
+    - displayName: CPU
+      identifier: cpu
+      resourceType: CPU
+      minCount: "2"
+      maxCount: "16"
+      defaultCount: "8"
+    - displayName: Memory
+      identifier: memory
+      resourceType: Memory
+      minCount: 8Gi
+      maxCount: 64Gi
+      defaultCount: 32Gi
+  scheduling:
+    type: Queue
+    kueue:
+      localQueueName: gpu-queue

@@ -1,0 +1,22 @@
+# Minimal DataScienceCluster for the demo (fresh RHOAI 3.5 installs only).
+# If you already have a DSC, install.sh patches it instead:
+#   spec.components.kueue.managementState: Unmanaged
+# "Unmanaged" = integrate with the Red Hat build of Kueue Operator (supported).
+# "Managed" (embedded Kueue) is deprecated and conflicts with the RH build of Kueue.
+apiVersion: datasciencecluster.opendatahub.io/v2
+kind: DataScienceCluster
+metadata:
+  name: default-dsc
+spec:
+  components:
+    dashboard:
+      managementState: Managed
+    workbenches:
+      managementState: Managed
+    kueue:
+      managementState: Unmanaged
+      autoCreateQueues: false        # the demo ships its own ClusterQueues/LocalQueues
+    ray:
+      managementState: Managed
+    trainingoperator:
+      managementState: Managed

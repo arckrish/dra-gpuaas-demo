@@ -1,0 +1,24 @@
+# NVIDIA GPU Operator v26.7 — DRA mode.
+#
+# In DRA mode the operator is driven by GPUCluster (DRA driver + DCGM exporter)
+# and NVIDIADriver (the kernel driver). No ClusterPolicy may exist.
+# Requirements: OCP 4.21+ (validated on 4.22), NFD, driver branch >= 580.
+#
+# install.sh prefers the alm-examples shipped in the installed CSV (exact
+# versions/digests for your operator build) and falls back to this file.
+apiVersion: nvidia.com/v1alpha1
+kind: GPUCluster
+metadata:
+  name: gpu-cluster
+spec:
+  draDriver:
+    repository: nvcr.io/nvidia
+    image: dra-driver-nvidia-gpu
+    version: v0.5.0
+    imagePullPolicy: IfNotPresent
+    computeDomains:
+      enabled: true      # publishes compute-domain devices; only meaningful on GB200/GB300 NVL72
+  dcgm:
+    enabled: false
+  dcgmExporter:
+    enabled: true

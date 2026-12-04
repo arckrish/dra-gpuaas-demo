@@ -1,0 +1,286 @@
+# Guided demo scenarios for the GPUaaS Control Center.
+#
+# Each step has narration (`say`), the screen to show (`view`), the CLI
+# equivalent (`cli`) for technical audiences, and `actions` the app executes:
+#   - reset: true                       delete all demo jobs
+#   - submit: {tenant, offering, priority, pods, duration, count, name, expectError}
+#   - delete: {tenant, namePrefix}      delete jobs whose name starts with prefix
+scenarios:
+  - id: inventory
+    title: "1 · The GPU estate, as DRA sees it"
+    tagline: Every GPU and MIG slice is a first-class, attribute-rich device.
+    steps:
+      - title: Devices published by the NVIDIA DRA driver
+        view: overview
+        say: >-
+          With the NVIDIA GPU Operator's DRA driver, each node publishes a ResourceSlice:
+          every full GPU and every MIG slice, with attributes such as product name, memory,
+          architecture, CUDA compute capability and driver version. This is what the scheduler
+          reasons about — not an opaque counter like nvidia.com/gpu: 4.
+        cli: |
+          oc get resourceslices
+          oc get resourceslice -o yaml | grep -A12 'attributes:' | head -40
+        actions: [{reset: true}]
+      - title: DeviceClasses = capability, written as policy
+        view: dra
+        say: >-
+          The platform team publishes DeviceClasses. They are CEL expressions over device
+          attributes — "an H100", "a 1g.10gb MIG slice", or even "any GPU with at least 40 GiB
+          and compute capability 8.9+". Users ask for a class; they never name a node or a device.
+        cli: |
+          oc get deviceclass
+          oc get deviceclass gpuaas-large-memory -o yaml
+
+  - id: lifecycle
+    title: "2 · Request by capability → ResourceClaim lifecycle"
+    tagline: Claims are created at schedule time and released the moment work ends.
+    steps:
+      - title: Alice requests one Standard GPU from the portal
+        view: portal
+        tenant: inference
+        say: >-
+          Alice picks "Standard · L40S" from the catalog. Behind the scenes the portal creates a
+          Job that references a ResourceClaimTemplate — there is no nvidia.com/gpu anywhere in
+          the spec. Watch a ResourceClaim appear, bound to one specific device.
+        cli: |
+          oc get resourceclaimtemplate -n inference-team-project
+          oc get resourceclaim -n inference-team-project -w
+        actions:
+          - reset: true
+          - submit: {tenant: inference, offering: l40s, priority: gpuaas-production, pods: 1, duration: 45, name: alice-chatbot}
+      - title: Inspect the allocation — full audit trail
+        view: dra
+        say: >-
+          The ResourceClaim records exactly which device on which node was allocated, by which
+          driver, to which pod. When the job completes (45 s), the claim is deleted and the GPU
+          returns to the pool instantly — no idle reservation.
+        cli: |
+          oc describe resourceclaim -n inference-team-project
+          oc get resourceclaim -n inference-team-project -o jsonpath='{.items[*].status.allocation.devices.results}'
+
+  - id: tiers
+    title: "3 · Governed self-service tiers"
+    tagline: Users only see — and can only consume — what they're entitled to.
+    steps:
+      - title: Each team sees its own catalog
+        view: portal
+        tenant: research
+        say: >-
+          Charlie's research team is entitled to Economy MIG slices and Standard L40S. The
+          Premium H100 tier is simply not offered to them. Entitlement is enforced twice: by the
+          portal, and by Kueue — the research ClusterQueue has zero H100 quota.
+        cli: |
+          oc get clusterqueue research-cq -o yaml | grep -A12 resourceGroups
+      - title: Try to consume a tier you're not entitled to
+        view: portal
+        tenant: research
+        say: >-
+          If Charlie tries to request an H100 anyway, the request is refused up front. No ticket,
+          no surprise bill, no scarce GPU consumed by accident.
+        actions:
+          - submit: {tenant: research, offering: h100, priority: gpuaas-dev, pods: 1, duration: 60, expectError: true}
+
+  - id: borrowing
+    title: "4 · Guaranteed quota + cohort borrowing"
+    tagline: Idle GPUs never sit wasted; limits still hold.
+    steps:
+      - title: Research submits 8 MIG jobs against a quota of 4
+        view: queues
+        tenant: research
+        say: >-
+          Research is guaranteed 4 MIG slices. They submit 8. Instead of failing, Kueue admits 4
+          on their own quota and 4 more by borrowing idle quota from other teams in the
+          gpuaas-dra-cohort. Look at the orange "borrowed" segment.
+        cli: |
+          oc get clusterqueue -o wide
+          oc get workloads -n research-team-project
+        actions:
+          - reset: true
+          - submit: {tenant: research, offering: mig, priority: gpuaas-dev, pods: 1, duration: 900, count: 8, name: charlie-exp}
+      - title: Borrowing is capped by policy
+        view: queues
+        tenant: research
+        say: >-
+          Research may borrow at most 6 slices (borrowingLimit). They submit 3 more: two are
+          admitted, the third waits in the queue — it is not rejected, it is not failed, it simply
+          waits until capacity frees up.
+        actions:
+          - submit: {tenant: research, offering: mig, priority: gpuaas-dev, pods: 1, duration: 900, count: 3, name: charlie-more}
+
+  - id: reclaim
+    title: "5 · Lenders get their quota back (reclaim)"
+    tagline: Guarantees are real — borrowed capacity is reclaimed on demand.
+    steps:
+      - title: Fill the pool
+        view: queues
+        tenant: research
+        say: >-
+          Research is borrowing heavily. The data science team now uses its own 4 guaranteed MIG
+          slices — the MIG pool is now 100% utilised.
+        actions:
+          - reset: true
+          - submit: {tenant: research, offering: mig, priority: gpuaas-dev, pods: 1, duration: 900, count: 10, name: charlie-exp}
+          - submit: {tenant: datascience, offering: mig, priority: gpuaas-standard, pods: 1, duration: 900, count: 4, name: bob-nb}
+      - title: Training claims its guaranteed quota
+        view: queues
+        tenant: training
+        say: >-
+          Diana's training team submits 4 MIG jobs — within their guaranteed quota, but that
+          quota is currently lent to research. Kueue reclaims it: 4 of research's borrowed
+          workloads are evicted and automatically re-queued; training starts immediately.
+        cli: |
+          oc get workloads -A | grep -E 'research|training'
+          oc get events -n research-team-project --field-selector reason=Preempted
+        actions:
+          - submit: {tenant: training, offering: mig, priority: gpuaas-standard, pods: 1, duration: 900, count: 4, name: diana-prep}
+
+  - id: priority
+    title: "6 · Priority & preemption"
+    tagline: Production never waits behind dev.
+    steps:
+      - title: Dev experiments fill the inference quota
+        view: queues
+        tenant: inference
+        say: >-
+          The inference team's 2 L40S GPUs are busy with dev experiments at gpuaas-dev
+          priority. Borrowing is disabled for this queue (borrowingLimit 0).
+        actions:
+          - reset: true
+          - submit: {tenant: inference, offering: l40s, priority: gpuaas-dev, pods: 1, duration: 900, count: 2, name: alice-dev}
+      - title: A production deployment arrives
+        view: queues
+        tenant: inference
+        say: >-
+          A production job arrives at gpuaas-production priority. Kueue preempts one dev
+          workload within the same ClusterQueue and admits production in seconds. The dev job is
+          not lost — it is re-queued and resumes when capacity returns.
+        cli: |
+          oc get workloads -n inference-team-project -o wide
+        actions:
+          - submit: {tenant: inference, offering: l40s, priority: gpuaas-production, pods: 1, duration: 900, name: alice-prod}
+
+  - id: gang
+    title: "7 · Gang scheduling for distributed training"
+    tagline: 4 GPUs or nothing — no partial starts, no deadlock.
+    steps:
+      - title: One H100 is busy
+        view: queues
+        tenant: datascience
+        say: >-
+          Bob's data science team is fine-tuning on 1 H100.
+        actions:
+          - reset: true
+          - submit: {tenant: datascience, offering: h100, priority: gpuaas-standard, pods: 1, duration: 900, name: bob-finetune}
+      - title: Training submits a 4-GPU distributed job
+        view: queues
+        tenant: training
+        say: >-
+          Diana submits a 4-worker distributed training job — 4 H100s. Only 3 are free. Kueue
+          does NOT start 3 of 4 workers (which would burn GPUs waiting at a barrier). The whole
+          gang waits.
+        actions:
+          - submit: {tenant: training, offering: h100, priority: gpuaas-standard, pods: 4, duration: 900, name: diana-llm-train}
+      - title: Capacity frees → all 4 start together
+        view: queues
+        tenant: training
+        say: >-
+          Bob's job finishes. In the same scheduling cycle all four workers are admitted, each
+          with its own ResourceClaim on a distinct H100.
+        actions:
+          - delete: {tenant: datascience, namePrefix: bob-finetune}
+
+  - id: firstavailable
+    title: "8 · Portability with prioritized lists (no Kueue)"
+    tagline: "\"Prefer L40S, otherwise any ≥40 GiB GPU\" — one spec, any cluster."
+    steps:
+      - title: Six portable jobs in the DRA sandbox
+        view: dra
+        tenant: sandbox
+        say: >-
+          The Flex offering uses a DRA prioritized list (firstAvailable): try an L40S first, fall
+          back to any GPU with ≥40 GiB memory and compute capability ≥8.9. Six jobs: four land on
+          L40S, two transparently fall back to H100 — no change to the workload.
+        cli: |
+          oc get resourceclaimtemplate gpuaas-flex -n dra-sandbox -o yaml
+          oc get resourceclaim -n dra-sandbox -o custom-columns=NAME:.metadata.name,DEVICE:.status.allocation.devices.results[0].device
+        actions:
+          - reset: true
+          - submit: {tenant: sandbox, offering: flex, priority: gpuaas-standard, pods: 1, duration: 900, count: 6, name: portable}
+      - title: Why you still want Kueue
+        view: portal
+        tenant: sandbox
+        say: >-
+          This namespace is not Kueue-managed. Submit more than fits and pods just sit Pending in
+          the scheduler — no quota, no fair ordering, no borrowing, no preemption policy. DRA
+          answers "which device"; Kueue answers "who, how much, and in what order". GPUaaS needs both.
+        actions:
+          - submit: {tenant: sandbox, offering: flex, priority: gpuaas-standard, pods: 1, duration: 900, count: 4, name: portable-extra}
+
+  - id: rhoai
+    title: "9 · OpenShift AI: the data-scientist view"
+    tagline: The same governance surfaces in the RHOAI dashboard.
+    steps:
+      - title: GPUaaS Infrastructure page & Kueue in the dashboard
+        view: overview
+        say: >-
+          Switch to the OpenShift AI 3.5 dashboard. Observe & monitor → Infrastructure (the
+          GPUaaS page, enabled with dashboardConfig.gpuaas) shows cluster accelerator capacity
+          and per-ClusterQueue consumption, including borrowing. Workload metrics shows each
+          team's queued, admitted and preempted workloads. Hardware profiles bind workbenches to
+          each team's LocalQueue, so everything the dashboard launches is governed by the same
+          Kueue quotas you just saw.
+        cli: |
+          oc get odhdashboardconfig odh-dashboard-config -n redhat-ods-applications -o jsonpath='{.spec.dashboardConfig}'
+          oc get hardwareprofiles -n redhat-ods-applications
+
+  - id: idle-notebook
+    title: "10 · Idle notebook holds a GPU"
+    tagline: An allocated GPU is a held GPU, used or not. Idle culling gives it back.
+    steps:
+      - title: Bob opens a GPU notebook; the cluster fills up
+        view: queues
+        tenant: datascience
+        say: >-
+          Bob starts a workbench (a notebook) on an L40S. It is a long-running StatefulSet with
+          a DRA ResourceClaim, admitted through Bob's team queue. Inference runs two production services and research one job, which uses the other three L40S. Every GPU is now
+          allocated and every team is inside its guaranteed quota, so nobody is borrowing.
+          Bob then goes to lunch: the notebook shows 0% GPU utilisation but it still holds
+          the device.
+        cli: |
+          oc get statefulset,pods,resourceclaims -n ds-team-project
+          oc get workloads -A
+        actions:
+          - reset: true
+          - submit: {tenant: datascience, offering: l40s, priority: gpuaas-standard, kind: notebook, name: bob-notebook}
+          - submit: {tenant: inference, offering: l40s, priority: gpuaas-production, pods: 1, duration: 900, count: 2, name: alice-prod}
+          - submit: {tenant: research, offering: l40s, priority: gpuaas-standard, pods: 1, duration: 900, name: charlie-exp}
+      - title: A production fine-tune arrives and waits
+        view: queues
+        tenant: datascience
+        say: >-
+          Bob's team submits a production-priority fine-tune. It waits, and that is the
+          correct behaviour. Kubernetes and DRA never take an allocated device away because it
+          looks idle: utilisation is not a scheduling signal. Kueue cannot help either. ds-cq is
+          non-preemptive (withinClusterQueue Never) because it hosts workbenches, which cannot be
+          suspended and resumed without losing the user's session. The other teams are all
+          inside their guaranteed quota, so there is nothing borrowed to reclaim.
+        cli: |
+          oc get workloads -n ds-team-project
+          oc get clusterqueue ds-cq -o jsonpath='{.spec.preemption}'
+        actions:
+          - submit: {tenant: datascience, offering: l40s, priority: gpuaas-production, pods: 1, duration: 900, name: bob-train}
+      - title: Idle culling stops the notebook → the job starts
+        view: dra
+        tenant: datascience
+        say: >-
+          The idle-workbench timeout fires (OpenShift AI → Settings → Cluster settings → Stop
+          idle workbenches). The notebook is stopped, its pod ends and its ResourceClaim is
+          deleted, so the L40S returns to the pool. Kueue admits bob-train in the next cycle and
+          the scheduler allocates the freed device. The GPU is released by policy rather than
+          taken by force. Bob's notebook storage persists and he can restart it later, when it
+          will queue like any other request.
+        cli: |
+          oc get statefulset,resourceclaims -n ds-team-project
+          oc get workloads -n ds-team-project
+        actions:
+          - cull: {tenant: datascience, namePrefix: bob-notebook}

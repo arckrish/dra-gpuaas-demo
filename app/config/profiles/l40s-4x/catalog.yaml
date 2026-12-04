@@ -1,0 +1,158 @@
+# GPUaaS catalog — profile "l40s-4x": 4 worker nodes × 1 NVIDIA L40S (AWS g6e.4xlarge).
+#
+# Homogeneous GPUs, no MIG (L40S has no MIG). Tiers are therefore expressed as
+# *how* you ask for a GPU rather than *which* model:
+#   Standard  — "an L40S" (DeviceClass by product name)
+#   Portable  — "any GPU with >= 40 GiB and compute capability >= 8.9" (pure capability)
+#   Flex      — prioritized list: "an H100 if the cluster has one, else any >= 40 GiB GPU"
+# Standard and Portable charge the same Kueue quota (one deviceClassMapping, two classes).
+
+cluster:
+  name: gpuaas-demo
+  ocpVersion: "4.22.22"
+  rhoaiVersion: "3.5"
+  cohort: gpuaas-dra-cohort
+
+settings:
+  workloadImage: nvcr.io/nvidia/cuda:12.9.1-base-ubi9
+  defaultDurationSeconds: 120
+
+priorities:
+  - name: gpuaas-production
+    value: 1000
+    description: Revenue-impacting inference and SLA-bound jobs
+  - name: gpuaas-standard
+    value: 500
+    description: Scheduled training and batch fine-tuning
+  - name: gpuaas-dev
+    value: 100
+    description: Experiments and notebooks — first to yield
+
+deviceClasses:
+  - name: gpuaas-l40s
+    tier: Standard
+    description: Full NVIDIA L40S (48 GB) — inference and fine-tuning
+    cel: >-
+      device.driver == 'gpu.nvidia.com' &&
+      device.attributes['gpu.nvidia.com'].type == 'gpu' &&
+      device.attributes['gpu.nvidia.com'].productName.lowerAscii().contains('l40s')
+    match: {kind: gpu, productNameContains: [L40S]}
+  - name: gpuaas-large-memory
+    tier: Portable
+    description: Any full GPU with >= 40 GiB memory and compute capability >= 8.9
+    cel: >-
+      device.driver == 'gpu.nvidia.com' &&
+      device.attributes['gpu.nvidia.com'].type == 'gpu' &&
+      device.capacity['gpu.nvidia.com'].memory.compareTo(quantity('40Gi')) >= 0 &&
+      device.attributes['gpu.nvidia.com'].cudaComputeCapability.isGreaterThan(semver('8.8.0'))
+    match: {kind: gpu, minMemoryGi: 40, minComputeCapability: "8.9"}
+  - name: gpuaas-h100
+    tier: Premium
+    description: Full NVIDIA H100 — not present on this cluster (shows prioritized-list fallback)
+    cel: >-
+      device.driver == 'gpu.nvidia.com' &&
+      device.attributes['gpu.nvidia.com'].type == 'gpu' &&
+      device.attributes['gpu.nvidia.com'].productName.lowerAscii().contains('h100')
+    match: {kind: gpu, productNameContains: [H100]}
+
+offerings:
+  - id: l40s
+    short: l40s
+    displayName: Standard · L40S 48GB
+    tier: Standard
+    deviceClass: gpuaas-l40s
+    claimTemplate: gpuaas-l40s
+    quotaResource: nvidia.com/gpu-l40s
+    useCase: Production inference, fine-tuning
+  - id: portable
+    short: port
+    displayName: Portable · any ≥40 GiB GPU
+    tier: Portable
+    deviceClass: gpuaas-large-memory
+    claimTemplate: gpuaas-large-memory
+    quotaResource: nvidia.com/gpu-l40s
+    useCase: Capability-based — runs unchanged on L40S, H100, …
+  - id: flex
+    short: flex
+    displayName: Flex · prefer H100, else any ≥40 GiB GPU
+    tier: Flex
+    firstAvailable: [gpuaas-h100, gpuaas-large-memory]
+    deviceClass: gpuaas-h100
+    claimTemplate: gpuaas-flex
+    quotaResource: null   # sandbox tenant is not Kueue-managed
+    useCase: Prioritized list (firstAvailable)
+
+tenants:
+  - id: inference
+    displayName: Inference Team
+    owner: alice
+    namespace: inference-team-project
+    clusterQueue: inference-cq
+    localQueue: gpu-queue
+    offerings: [l40s]
+  - id: datascience
+    displayName: Data Science Team
+    owner: bob
+    namespace: ds-team-project
+    clusterQueue: ds-cq
+    localQueue: gpu-queue
+    offerings: [l40s, portable]
+  - id: research
+    displayName: Research Team
+    owner: charlie
+    namespace: research-team-project
+    clusterQueue: research-cq
+    localQueue: gpu-queue
+    offerings: [portable]
+  - id: training
+    displayName: Training Team
+    owner: diana
+    namespace: training-team-project
+    clusterQueue: training-cq
+    localQueue: gpu-queue
+    offerings: [l40s, portable]
+  - id: sandbox
+    displayName: DRA Sandbox (no Kueue)
+    owner: platform
+    namespace: dra-sandbox
+    clusterQueue: null
+    localQueue: null
+    offerings: [flex]
+
+# 4 physical GPUs = sum of nominal quotas.
+queues:
+  - name: inference-cq
+    tenant: inference
+    cohort: gpuaas-dra-cohort
+    preemption: {withinClusterQueue: LowerPriority, reclaimWithinCohort: Any}
+    quota:
+      nvidia.com/gpu-l40s: {nominal: 1, borrowingLimit: 0}
+  - name: ds-cq
+    tenant: datascience
+    cohort: gpuaas-dra-cohort
+    # Hosts workbenches (notebooks), which cannot be suspended and resumed, so
+    # RHOAI guidance is a non-preemptive queue: nothing in ds-cq preempts its
+    # own work. Borrowed GPUs can still be reclaimed from other teams.
+    preemption: {withinClusterQueue: Never, reclaimWithinCohort: Any}
+    quota:
+      nvidia.com/gpu-l40s: {nominal: 1}
+  - name: research-cq
+    tenant: research
+    cohort: gpuaas-dra-cohort
+    preemption: {withinClusterQueue: LowerPriority, reclaimWithinCohort: Any}
+    quota:
+      nvidia.com/gpu-l40s: {nominal: 1, borrowingLimit: 2}
+  - name: training-cq
+    tenant: training
+    cohort: gpuaas-dra-cohort
+    preemption: {withinClusterQueue: LowerPriority, reclaimWithinCohort: Any}
+    quota:
+      nvidia.com/gpu-l40s: {nominal: 1, borrowingLimit: 3}
+
+simulation:
+  speed: 1.0
+  nodes:
+    - {name: ip-10-0-15-251, instanceType: g6e.4xlarge, gpus: [{productName: NVIDIA L40S, architecture: Ada Lovelace, cudaComputeCapability: "8.9.0", memory: 45Gi, count: 1}]}
+    - {name: ip-10-0-16-249, instanceType: g6e.4xlarge, gpus: [{productName: NVIDIA L40S, architecture: Ada Lovelace, cudaComputeCapability: "8.9.0", memory: 45Gi, count: 1}]}
+    - {name: ip-10-0-21-195, instanceType: g6e.4xlarge, gpus: [{productName: NVIDIA L40S, architecture: Ada Lovelace, cudaComputeCapability: "8.9.0", memory: 45Gi, count: 1}]}
+    - {name: ip-10-0-28-230, instanceType: g6e.4xlarge, gpus: [{productName: NVIDIA L40S, architecture: Ada Lovelace, cudaComputeCapability: "8.9.0", memory: 45Gi, count: 1}]}
