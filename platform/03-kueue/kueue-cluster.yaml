@@ -1,0 +1,14 @@
+# Kueue CR for a fresh cluster. Created only if 'cluster' does not exist yet;
+# an existing CR is never replaced (install.sh merge-patches only
+# spec.config.resources onto it). The framework list covers what OpenShift AI 3.5
+# uses: workbenches (StatefulSet), Ray, Kubeflow Trainer (TrainJob/PyTorchJob),
+# plus plain Jobs, Pods and Deployments.
+apiVersion: kueue.openshift.io/v1
+kind: Kueue
+metadata:
+  name: cluster
+spec:
+  managementState: Managed
+  config:
+    integrations:
+      frameworks: [BatchJob, Pod, Deployment, StatefulSet, RayJob, RayCluster, PyTorchJob, TrainJob]

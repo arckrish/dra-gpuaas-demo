@@ -1,0 +1,10 @@
+# JobSet operand. Kueue's TrainJob integration (enabled by OpenShift AI) needs the
+# JobSet CRD; without it the Kueue controller crash-loops.
+apiVersion: operator.openshift.io/v1
+kind: JobSetOperator
+metadata:
+  name: cluster
+spec:
+  managementState: Managed
+  logLevel: Normal
+  operatorLogLevel: Normal
